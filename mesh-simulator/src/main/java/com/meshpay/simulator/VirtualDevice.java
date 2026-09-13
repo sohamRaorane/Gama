@@ -32,6 +32,10 @@ public class VirtualDevice {
     // Packets are relayed to all neighbors during the relay step.
     private final List<VirtualDevice> neighbors = new ArrayList<>();
 
+    // Optional flush callback for internet-connected bridge devices.
+    // When set, the bridge invokes this after storing a packet to forward it to the backend.
+    private PacketFlushListener flushListener;
+
     /**
      * Creates a new simulated device.
      *
@@ -76,13 +80,20 @@ public class VirtualDevice {
         // The device "owns" this packet even if its TTL is about to expire.
         packetStore.put(packetId, packet);
 
-        // Step 3: TTL check — if TTL is zero or below, stop relaying.
+        // Step 3: Bridge flush — internet-connected devices forward the stored packet to the backend.
+        // This happens independently of TTL. Even a TTL=0 packet is flushed after storage.
+        // The packet is passed as-is — no decryption or modification occurs here.
+        if (hasInternet && flushListener != null) {
+            flushListener.onPacketFlushed(packet);
+        }
+
+        // Step 4: TTL check — if TTL is zero or below, stop relaying.
         // The packet is stored but not forwarded to neighbors.
         if (packet.ttl() <= 0) {
             return;
         }
 
-        // Step 4: Decrement TTL and relay to all neighbors.
+        // Step 5: Decrement TTL and relay to all neighbors.
         // MeshPacket is immutable (Java record), so we create a new instance
         // with TTL reduced by one. The packetId remains identical across relay hops.
         MeshPacket relayPacket = packet.withDecrementedTtl();
@@ -108,6 +119,18 @@ public class VirtualDevice {
         if (!neighbors.contains(neighbor)) {
             neighbors.add(neighbor);
         }
+    }
+
+    /**
+     * Sets the flush listener for this device.
+     * Only internet-connected bridge devices should use this.
+     * When set, the bridge calls the listener after storing a packet,
+     * forwarding the encrypted MeshPacket to the backend.
+     *
+     * @param listener the callback to invoke when a packet is flushed
+     */
+    public void setFlushListener(PacketFlushListener listener) {
+        this.flushListener = listener;
     }
 
     /**
