@@ -16,7 +16,7 @@ Backend services are Spring Boot applications on Java 21. Each service owns a se
 | `services/fraud-service` | Kafka consumer, PostgreSQL inbox/risk/flag state, Redis velocity and reputation. |
 | `services/notification-service` | Kafka consumer, inbox, notification history and status materialization. |
 | `services/mesh-events` | Shared event configuration, outbox publisher, consumer trace, metrics and DLT replay CLI. |
-| `mesh-simulator` | Demo bridge credentials, packet encryption, virtual relay hops and status polling. |
+| `mesh-simulator` | Demo bridge credentials, packet encryption, virtual relay hops, selectable no-bridge mode and status polling. |
 
 ## Ingestion acceptance pipeline
 
@@ -55,6 +55,10 @@ Kafka retries are configured centrally in `mesh-events`. A listener failure gets
 ## Fraud evaluation
 
 The fraud consumer accepts `PaymentCreated`, `PaymentSettled`, `PaymentFailed`, and `PaymentInvalid`. Current rules classify by amount thresholds, sender velocity over a Redis time window, and repeated invalid attempts per bridge. A high-risk result creates one unique fraud flag/outbox event and reduces a Redis bridge reputation score with an event-ID guard. Fraud is an asynchronous observation, not a pre-settlement authorization gate.
+
+## No-bridge simulation
+
+When `bridgeAvailable` is false, the simulator encrypts the instruction with an ephemeral local RSA key and builds an offline path through three relays. The final relay stores the packet at TTL zero. The response uses `NO_BRIDGE`, leaves ingestion/settlement/fraud/notification stages incomplete, and includes no backend ledger. Because no packet is posted, no gateway request or authentication record is created for that run.
 
 ## Notification recording
 

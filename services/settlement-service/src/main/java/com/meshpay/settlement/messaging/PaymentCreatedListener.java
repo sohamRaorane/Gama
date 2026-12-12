@@ -18,7 +18,8 @@ public class PaymentCreatedListener {
         this.settlementService = settlementService;
     }
 
-    @KafkaListener(topics = "${meshpay.kafka.payment-created-topic:payment.created}")
+    @KafkaListener(id = "payment-created-listener",
+            topics = "${meshpay.kafka.payment-created-topic:payment.created}")
     public void onPaymentCreated(String message) throws Exception {
         PaymentCreatedEnvelope event = objectMapper.readValue(message, PaymentCreatedEnvelope.class);
         if (!"PaymentCreated".equals(event.eventType()) || event.eventVersion() != 1) {

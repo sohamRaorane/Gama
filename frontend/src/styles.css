@@ -112,13 +112,21 @@ h2 { color: #25312d; font-size: 15px; font-weight: 700; letter-spacing: -.35px; 
 .amount-wrap { display: flex; align-items: center; height: 46px; gap: 9px; padding: 0 11px; border: 1px solid #e4eae7; border-radius: 7px; background: #fcfdfc; transition: border-color .15s, box-shadow .15s; }
 .currency-symbol { color: #85938c; font-family: Manrope, sans-serif; font-size: 18px; font-weight: 600; }
 .amount-wrap input { color: #21332c; font-family: Manrope, sans-serif; font-size: 20px; font-weight: 700; letter-spacing: -.4px; }
+.amount-wrap input[readonly] { color: #697870; }
 .amount-wrap input::-webkit-inner-spin-button { appearance: none; }
 .currency-code { padding: 5px 6px; border-radius: 4px; background: #f0f4f1; }
 .amount-note { display: flex; justify-content: space-between; margin-top: 8px; color: #98a39e; font-size: 9px; }
 .amount-note strong { color: #53645c; font-weight: 600; }
+.bridge-label { margin-top: 12px; }
+.scenario-select { width: 100%; height: 38px; margin-bottom: 14px; padding: 0 10px; border: 1px solid #e4eae7; border-radius: 7px; outline: none; color: #31403a; background: #fcfdfc; font: inherit; font-size: 10px; }
+.scenario-select:focus { border-color: #85c8ac; box-shadow: 0 0 0 3px #3a9d7620; }
+.scenario-select:disabled { cursor: not-allowed; color: #a0aaa5; background: #f2f5f3; }
+.scenario-help { min-height: 24px; margin: -8px 0 12px; color: #8b9690; font-size: 9px; line-height: 1.45; }
 .submit-button { display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; height: 42px; margin-top: 16px; border: 0; border-radius: 7px; color: #f7fffa; background: #16745d; box-shadow: 0 3px 8px #16745d20; font-size: 11px; font-weight: 600; transition: background .15s, transform .15s; }
 .submit-button:hover:not(:disabled) { transform: translateY(-1px); background: #0d624d; }
 .submit-button:disabled { cursor: wait; opacity: .78; }
+.resume-button { display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; min-height: 34px; margin-top: 8px; border: 1px solid #e9c987; border-radius: 6px; color: #815d25; background: #fff7e9; font-size: 10px; font-weight: 600; }
+.resume-button:disabled { cursor: wait; opacity: .75; }
 .submit-button > span { margin-left: auto; padding-right: 11px; font-size: 14px; }
 .submit-button > svg:first-child { margin-left: 17px; }
 .form-footnote { display: flex; align-items: center; justify-content: center; gap: 5px; margin-top: 11px; color: #a0aaa5; font-size: 8px; }
@@ -140,6 +148,8 @@ h2 { color: #25312d; font-size: 15px; font-weight: 700; letter-spacing: -.35px; 
 .status-chip.settled > span { background: #39ad78; }
 .status-chip.failed { color: #a65b55; background: #fbefee; }
 .status-chip.failed > span { background: #d36f66; }
+.status-chip.no_bridge { color: #976637; background: #fff7e9; }
+.status-chip.no_bridge > span { background: #d3a44b; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 4px #d3a44b25; } }
 .empty-state { display: flex; min-height: 300px; flex-direction: column; align-items: center; justify-content: center; padding-bottom: 7px; text-align: center; }
 .empty-orbit { display: grid; width: 54px; height: 54px; margin-bottom: 13px; place-items: center; border: 1px solid #e5eee9; border-radius: 50%; color: #6da58c; background: #f3faf6; box-shadow: 0 0 0 8px #f9fcfa; }
@@ -185,6 +195,8 @@ h2 { color: #25312d; font-size: 15px; font-weight: 700; letter-spacing: -.35px; 
 .mesh-card .card-heading, .activity-card .card-heading { margin-bottom: 22px; }
 .mesh-live { padding: 5px 7px; border: 1px solid #e7ece9; border-radius: 5px; color: #87948e; font-size: 7px; }
 .mesh-live > span { width: 5px; height: 5px; border-radius: 50%; background: #a5b0aa; }
+.mesh-live.mesh-missing { color: #976637; border-color: #f0dfc0; background: #fff7e9; }
+.mesh-live.mesh-missing > span { background: #d3a44b; }
 .mesh-live:has(span) { background: #fbfcfb; }
 .mesh-live:has(+ .nothing) { color: var(--green); }
 .mesh-route { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px; min-height: 90px; padding: 1px 5px 0; }

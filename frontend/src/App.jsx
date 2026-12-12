@@ -13,17 +13,20 @@ const initialPayment = {
   senderId: 'user-123',
   recipientId: 'user-456',
   amount: '24.50',
+  bridgeAvailable: true,
+  scenario: 'NORMAL',
 }
 
 function App() {
   const [form, setForm] = useState(initialPayment)
   const [payment, setPayment] = useState(null)
   const [submitting, setSubmitting] = useState(false)
+  const [resumingSettlement, setResumingSettlement] = useState(false)
   const [notice, setNotice] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
 
   useEffect(() => {
-    if (!payment?.packetId || payment.processed && payment.notified) return undefined
+    if (!payment?.packetId || payment.status === 'NO_BRIDGE' || payment.processed && payment.notified) return undefined
     const timer = window.setInterval(async () => {
       try {
         const response = await fetch(`/api/simulations/${payment.packetId}`)
@@ -39,7 +42,7 @@ function App() {
 
   const firstHopTtl = payment?.hops?.[0]?.ttl ?? '—'
   const meshHopCount = payment?.hops ? Math.max(0, payment.hops.length - 1) : '—'
-  const statusLabel = payment?.status || 'READY'
+  const statusLabel = payment?.status === 'NO_BRIDGE' ? 'NO BRIDGE' : payment?.status || 'READY'
   const riskLabel = payment?.risk || 'LOW'
   const formattedAmount = useMemo(() => {
     const value = Number(form.amount)
@@ -64,6 +67,8 @@ function App() {
           senderId: form.senderId.trim(),
           recipientId: form.recipientId.trim(),
           amountMinor: Math.round(amount * 100),
+          bridgeAvailable: form.bridgeAvailable,
+          scenario: form.scenario,
         }),
       })
       const body = await response.json().catch(() => ({}))
@@ -73,6 +78,21 @@ function App() {
       setNotice(error.message || 'Could not start the payment. Check the gateway and simulator services.')
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  async function resumeSettlement() {
+    if (!payment?.packetId) return
+    setResumingSettlement(true)
+    try {
+      const response = await fetch(`/api/simulations/${payment.packetId}/resume`, { method: 'POST' })
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(body.message || 'Could not resume settlement.')
+      setPayment(body)
+    } catch (error) {
+      setNotice(error.message || 'Could not resume settlement. Try again shortly.')
+    } finally {
+      setResumingSettlement(false)
     }
   }
 
@@ -118,8 +138,8 @@ function App() {
           </section>
 
           <section className="metrics-grid" aria-label="Current payment metrics">
-            <Metric icon={<ArrowLeftRight size={17} />} label="PAYMENTS IN SESSION" value={payment ? '1' : '0'} delta={payment ? 'Latest simulation' : 'Run a payment'} tone="mint" />
-            <Metric icon={<Coins size={17} />} label="LATEST PAYMENT" value={payment?.processed ? money(payment.amountMinor) : '$0.00'} delta={payment?.processed ? payment.status.toLowerCase() : 'Awaiting settlement'} tone="blue" />
+            <Metric icon={<ArrowLeftRight size={17} />} label="SIMULATIONS IN SESSION" value={payment ? '1' : '0'} delta={payment ? 'Latest simulation' : 'Run a payment'} tone="mint" />
+            <Metric icon={<Coins size={17} />} label="LATEST PAYMENT" value={payment ? money(payment.amountMinor) : '$0.00'} delta={payment?.processed ? payment.status.toLowerCase() : payment?.status === 'NO_BRIDGE' ? 'Not submitted' : payment?.settlementPaused ? 'Settlement paused' : 'Awaiting settlement'} tone="blue" />
             <Metric icon={<Clock3 size={17} />} label="LIFECYCLE ELAPSED" value={payment?.processed ? `${(payment.elapsedMs / 1000).toFixed(1)}s` : '—'} delta="Measured by the simulator" tone="lilac" />
             <Metric icon={<ShieldCheck size={17} />} label="BRIDGE REPUTATION" value={payment?.reputation ?? 100} delta={payment?.reputation < 100 ? 'Reduced after risk flags' : 'No risk flags recorded'} tone="amber" />
           </section>
@@ -134,28 +154,53 @@ function App() {
                 <label className="field-label" htmlFor="recipient">TO ACCOUNT</label>
                 <div className="input-wrap"><div className="input-icon receiver-icon"><ArrowDownLeft size={15} /></div><input id="recipient" value={form.recipientId} onChange={(e) => setForm({ ...form, recipientId: e.target.value })} placeholder="recipient.handle" maxLength={64} /><span className="input-suffix">RECIPIENT</span></div>
                 <label className="field-label amount-label" htmlFor="amount">AMOUNT</label>
-                <div className="amount-wrap"><span className="currency-symbol">$</span><input id="amount" inputMode="decimal" type="number" min="0.01" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /><span className="currency-code">USD</span></div>
-                <div className="amount-note"><span>Payment amount</span><strong>{formattedAmount}</strong></div>
+                <div className="amount-wrap"><span className="currency-symbol">$</span><input id="amount" inputMode="decimal" type="number" min="0.01" step="0.01" value={form.amount} readOnly={form.scenario === 'HIGH_AMOUNT_FRAUD'} onChange={(e) => setForm({ ...form, amount: e.target.value })} /><span className="currency-code">USD</span></div>
+                <div className="amount-note"><span>{form.scenario === 'HIGH_AMOUNT_FRAUD' ? 'High amount fraud threshold' : 'Payment amount'}</span><strong>{formattedAmount}</strong></div>
+                <label className="field-label bridge-label" htmlFor="bridge-availability">NEARBY BRIDGE</label>
+                <select id="bridge-availability" className="scenario-select" value={form.bridgeAvailable ? 'available' : 'missing'} onChange={(event) => {
+                  const bridgeAvailable = event.target.value === 'available'
+                  setForm({ ...form, bridgeAvailable, scenario: bridgeAvailable ? form.scenario : 'NORMAL' })
+                }}>
+                  <option value="available">Bridge device in range</option>
+                  <option value="missing">No bridge device found</option>
+                </select>
+                <label className="field-label" htmlFor="payment-scenario">PAYMENT SCENARIO</label>
+                <select id="payment-scenario" className="scenario-select" disabled={!form.bridgeAvailable} value={form.scenario} onChange={(event) => {
+                  const scenario = event.target.value
+                  setForm({ ...form, scenario, amount: scenario === 'HIGH_AMOUNT_FRAUD' ? '1000.00' : form.amount })
+                }}>
+                  <option value="NORMAL">Normal settlement</option>
+                  <option value="HIGH_AMOUNT_FRAUD">High amount fraud review ($1,000)</option>
+                  <option value="SETTLEMENT_INTERRUPTION">Settlement interrupted after ingestion</option>
+                </select>
+                <p className="scenario-help">{!form.bridgeAvailable
+                  ? 'The encrypted packet expires at TTL zero; it is never submitted to MeshPay.'
+                  : form.scenario === 'HIGH_AMOUNT_FRAUD'
+                    ? 'Submits $1,000 to trigger the high-amount fraud review. Settlement can continue.'
+                    : form.scenario === 'SETTLEMENT_INTERRUPTION'
+                      ? 'Ingestion accepts the payment. Resume settlement below to complete it.'
+                      : 'Follow an encrypted payment through the normal service lifecycle.'}</p>
                 {notice && <div className="notice"><CircleAlert size={16} /><span>{notice}</span><button type="button" aria-label="Dismiss" onClick={() => setNotice('')}><X size={14} /></button></div>}
                 <button className="submit-button" disabled={submitting} type="submit">{submitting ? <><LoaderCircle className="spin" size={17} /> Starting simulation…</> : <><Radio size={17} /> Run payment simulation <span>↗</span></>}</button>
-                <div className="form-footnote"><LockKeyhole size={12} /> Credentials are generated for this run and stay on the simulator.</div>
+                <div className="form-footnote"><LockKeyhole size={12} />{form.bridgeAvailable ? 'Bridge credentials stay on the simulator.' : 'No bridge credentials or backend payment are created.'}</div>
               </form>
             </div>
 
             <div className="card lifecycle-card">
-              <div className="card-heading lifecycle-heading"><div><div className="section-kicker">PAYMENT LIFECYCLE</div><h2>Live transaction</h2></div><span className={`status-chip ${payment ? statusLabel.toLowerCase() : 'idle'}`}><span />{payment ? statusLabel : 'AWAITING PAYMENT'}</span></div>
+            <div className="card-heading lifecycle-heading"><div><div className="section-kicker">PAYMENT LIFECYCLE</div><h2>Live transaction</h2></div><span className={`status-chip ${payment ? payment.status.toLowerCase() : 'idle'}`}><span />{payment ? statusLabel : 'AWAITING PAYMENT'}</span></div>
               {!payment ? <div className="empty-state"><div className="empty-orbit"><ArrowLeftRight size={25} /></div><strong>Your payment will appear here</strong><span>Start a simulation to follow each service hop in real time.</span><div className="empty-mini-route"><i /><b /><i /><b /><i /></div></div> : <>
                 <div className="payment-summary"><div><span>PAYMENT AMOUNT</span><strong>{money(payment.amountMinor)}</strong></div><div><span>PACKET ID</span><code>{payment.packetId}</code></div><div className="risk-summary"><span>RISK LEVEL</span><strong className={`risk-${riskLabel.toLowerCase()}`}><i />{riskLabel}</strong></div></div>
                 <div className="lifecycle-track">{stages.map((stage, index) => <div className={`stage ${stage.complete ? 'stage-done' : index === stages.findIndex((item) => !item.complete) ? 'stage-current' : ''}`} key={stage.name}><div className="stage-marker">{stage.complete ? <Check size={13} /> : <span>{String(index + 1).padStart(2, '0')}</span>}</div><div className="stage-copy"><strong>{stage.name}</strong><span>{stage.detail}</span></div>{index < stages.length - 1 && <div className={`stage-connector ${stage.complete ? 'connector-done' : ''}`} />}</div>)}</div>
                 {payment.error && <div className="status-note"><CircleAlert size={14} />{payment.error}</div>}
-                <div className="trace-footer"><span><span className="trace-pulse" />LIVE TRACE</span><code>{payment.bridgeId}</code><button className="text-button" onClick={() => navigator.clipboard?.writeText(payment.packetId)}>Copy packet ID</button></div>
+                {payment.settlementPaused && <button className="resume-button" type="button" disabled={resumingSettlement} onClick={resumeSettlement}>{resumingSettlement ? <><LoaderCircle className="spin" size={15} /> Resuming settlement…</> : 'Resume settlement'}</button>}
+                <div className="trace-footer"><span><span className="trace-pulse" />{payment.status === 'NO_BRIDGE' ? 'OFFLINE TRACE' : 'LIVE TRACE'}</span><code>{payment.bridgeId || 'NO BRIDGE FOUND'}</code><button className="text-button" onClick={() => navigator.clipboard?.writeText(payment.packetId)}>Copy packet ID</button></div>
               </>}
             </div>
           </section>
 
           <section className="lower-grid">
             <div className="card mesh-card" id="mesh">
-              <div className="card-heading"><div><div className="section-kicker">OFFLINE-TO-ONLINE</div><h2>Mesh route</h2></div><div className="mesh-live"><span />{payment ? 'ROUTE ACTIVE' : 'READY'}</div></div>
+              <div className="card-heading"><div><div className="section-kicker">{payment?.status === 'NO_BRIDGE' ? 'OFFLINE MESH' : 'OFFLINE-TO-ONLINE'}</div><h2>Mesh route</h2></div><div className={`mesh-live ${payment?.status === 'NO_BRIDGE' ? 'mesh-missing' : ''}`}><span />{payment?.status === 'NO_BRIDGE' ? 'TTL EXPIRED' : payment ? 'ROUTE ACTIVE' : 'READY'}</div></div>
               <div className="mesh-route">
                 {payment?.hops?.length ? payment.hops.map((hop, index) => {
                   const isSender = index === 0
@@ -168,9 +213,9 @@ function App() {
 
                   return (
                     <Fragment key={hop.deviceId}>
-                      <MeshNode icon={icon} title={title} subtitle={`TTL ${hop.ttl}`} tone={tone} active />
+                      <MeshNode icon={icon} title={title} subtitle={`TTL ${hop.ttl}`} tone={tone} active={payment.status !== 'NO_BRIDGE'} />
                       {index < payment.hops.length - 1 && (
-                        <RouteLine active label={`TTL ${hop.ttl} → ${payment.hops[index + 1].ttl}`} />
+                        <RouteLine active={payment.status !== 'NO_BRIDGE'} label={`TTL ${hop.ttl} → ${payment.hops[index + 1].ttl}`} />
                       )}
                     </Fragment>
                   )
@@ -183,7 +228,7 @@ function App() {
               <div className="card-heading"><div><div className="section-kicker">EVENT STREAM</div><h2>Service activity</h2></div><span className="activity-count">{payment ? payment.stages.filter((item) => item.complete).length : 0} / 7</span></div>
               <div className="activity-list">{[
                 { name: 'Ingestion service', note: payment?.stages?.[1]?.complete ? 'Packet accepted by bridge' : 'Waiting for a packet', icon: <Layers3 size={15} />, done: !!payment?.stages?.[1]?.complete },
-                { name: 'Settlement service', note: payment?.processed ? `Payment ${payment.status.toLowerCase()} · ${payment.resultPublished ? 'result published' : 'publishing result'}` : 'Waiting for ingestion', icon: <ArrowLeftRight size={15} />, done: !!payment?.processed },
+                { name: 'Settlement service', note: payment?.processed ? `Payment ${payment.status.toLowerCase()} · ${payment.resultPublished ? 'result published' : 'publishing result'}` : payment?.settlementPaused ? 'Consumer paused · payment remains pending' : 'Waiting for ingestion', icon: <ArrowLeftRight size={15} />, done: !!payment?.processed },
                 { name: 'Fraud service', note: payment?.fraudEvaluated ? `Risk assessed · ${riskLabel}` : 'Velocity checks pending', icon: <ShieldCheck size={15} />, done: !!payment?.fraudEvaluated },
                 { name: 'Notification service', note: payment?.notified ? 'Receipt recorded' : 'Waiting for outcome', icon: <Activity size={15} />, done: !!payment?.notified },
               ].map((row) => <div className="activity-row" key={row.name}><div className={`activity-icon ${row.done ? 'activity-icon-done' : ''}`}>{row.icon}</div><div className="activity-copy"><strong>{row.name}</strong><span>{row.note}</span></div><span className={`activity-state ${row.done ? 'state-done' : ''}`}>{row.done ? <Check size={14} /> : <span />}</span></div>)}</div>

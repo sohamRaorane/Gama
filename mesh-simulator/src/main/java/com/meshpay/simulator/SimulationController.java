@@ -34,4 +34,14 @@ public class SimulationController {
         }
         return ResponseEntity.ok(view);
     }
+
+    @PostMapping("/{packetId}/resume")
+    public ResponseEntity<?> resumeSettlement(@PathVariable String packetId) {
+        SimulationService.SimulationView view = simulationService.resumeSettlement(packetId);
+        if (view == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("message", "Simulation was not found. Start a new payment to continue."));
+        }
+        return ResponseEntity.ok(view);
+    }
 }

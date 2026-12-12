@@ -59,6 +59,8 @@ All services run as separate Spring Boot processes/containers and own their sche
 8. Notification consumes settlement and fraud events and records database notification/status rows. No external notification is sent.
 9. An authenticated bridge can poll `GET /api/v1/packets/{id}` through the gateway for event, settlement, fraud and notification evidence.
 
+The simulator also supports a no-bridge run. It uses a local ephemeral RSA key to encrypt the packet, relays it across offline sender/relay devices, and records the last relay at TTL zero. That scenario does not contact the gateway and creates no backend payment or fraud record. Bridge presence is a simulator choice; physical BLE/Wi-Fi device discovery is not implemented.
+
 ## Reliability and observability
 
 - Ingestion, settlement, and fraud use a database outbox. Notification records consumed events in its database but has no outbox.
