@@ -48,8 +48,11 @@ public final class DotenvLoader {
                 }
                 String key = trimmed.substring(0, eqIndex).trim();
                 String value = trimmed.substring(eqIndex + 1).trim();
-                System.setProperty(key, value);
-                loaded++;
+                // Explicit process settings take precedence over local development defaults.
+                if (System.getenv(key) == null && System.getProperty(key) == null) {
+                    System.setProperty(key, value);
+                    loaded++;
+                }
             }
         } catch (IOException e) {
             log.warning("Failed to read .env file: " + e.getMessage());

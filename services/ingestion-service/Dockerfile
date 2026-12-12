@@ -13,6 +13,11 @@ RUN mvn -B -f services/mesh-crypto/pom.xml dependency:go-offline
 COPY services/mesh-crypto/src services/mesh-crypto/src
 RUN mvn -B -f services/mesh-crypto/pom.xml install -DskipTests
 
+# Shared outbox publisher and Kafka delivery configuration
+COPY services/mesh-events/pom.xml services/mesh-events/pom.xml
+COPY services/mesh-events/src services/mesh-events/src
+RUN mvn -B -f services/mesh-events/pom.xml install -DskipTests
+
 # --- ingestion-service module ---
 COPY services/ingestion-service/pom.xml services/ingestion-service/pom.xml
 RUN mvn -B -f services/ingestion-service/pom.xml dependency:go-offline

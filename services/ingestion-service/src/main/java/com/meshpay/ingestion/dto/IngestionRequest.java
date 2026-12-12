@@ -30,6 +30,7 @@ public record IngestionRequest(
      * idempotency claim and the freshness check both succeed.
      */
     @NotBlank(message = "encryptedPayload must not be blank")
+    @Size(max = 65536, message = "encryptedPayload exceeds 64 KiB")
     String encryptedPayload,
 
     /**
@@ -47,6 +48,7 @@ public record IngestionRequest(
      * This is NOT a server timestamp — it's what the bridge claims as send time.
      */
     @NotBlank(message = "timestamp must not be blank")
+    @Size(max = 64, message = "timestamp exceeds 64 characters")
     String timestamp,
 
     /** Optional sender user ID (max 64 chars). Used for PAYMENT packets. */

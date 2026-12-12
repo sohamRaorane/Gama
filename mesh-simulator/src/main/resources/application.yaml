@@ -1,0 +1,4 @@
+server:
+  port: ${SERVER_PORT:8086}
+meshpay:
+  gateway-uri: ${GATEWAY_URI:http://localhost:8080}

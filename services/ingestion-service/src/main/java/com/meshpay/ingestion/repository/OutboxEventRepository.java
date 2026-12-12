@@ -8,4 +8,6 @@ import org.springframework.stereotype.Repository;
 /** Spring Data repository for durable ingestion events awaiting publication. */
 @Repository
 public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> {
+
+    boolean existsByAggregateIdAndPublishedAtIsNotNull(UUID aggregateId);
 }

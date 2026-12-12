@@ -4,5 +4,9 @@
 **/target
 **/.idea
 **/.vscode
-node_modules
+**/node_modules
+**/dist
+tmp
+out
+**/.env.*
 *.log

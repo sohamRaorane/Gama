@@ -109,6 +109,17 @@ class ConcurrentAcceptanceTest {
         }
     }
 
+    @Test
+    void shouldRecordOnlyTheAuthenticatedBridgeForAnInvalidPayment() throws Exception {
+        assertEquals(400, submit("bridge-invalid", "unreadable", Instant.now()));
+        assertEquals(1, database.queryForObject("""
+                SELECT count(*) FROM outbox_events
+                WHERE topic = 'payment.invalid'
+                  AND payload::jsonb->'payload'->>'bridgeId' = 'bridge-invalid'
+                  AND payload NOT LIKE '%unreadable%'
+                """, Integer.class));
+    }
+
     private PaymentInstruction payment() {
         return new PaymentInstruction("user-123", "user-456", 1500, UUID.randomUUID().toString(), Instant.now());
     }

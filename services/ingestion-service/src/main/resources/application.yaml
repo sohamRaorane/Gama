@@ -8,6 +8,16 @@ spring:
   application:
     name: ingestion-service
 
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 9000
+
   # --- PostgreSQL connection (ingestion_db, port 5433 on host) ---
   datasource:
     url: ${DB_URL:jdbc:postgresql://127.0.0.1:5433/ingestion_db}
@@ -46,14 +56,13 @@ spring:
 server:
   port: 8082
 
-# --- Actuator (health checks only) ---
-# Only /actuator/health is exposed — needed by Docker healthchecks.
+# --- Actuator health and Prometheus metrics ---
 # JwtAuthenticationFilter skips /actuator paths (no auth required).
 management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,prometheus
   endpoint:
     health:
       show-details: never
@@ -63,6 +72,12 @@ management:
 
 # --- Logging ---
 logging:
+  structured:
+    format:
+      console: logstash
+    json:
+      add:
+        service: ingestion-service
   level:
     com.meshpay.ingestion: INFO
     org.hibernate.SQL: WARN
@@ -105,6 +120,8 @@ app:
 #   Supplied through MESH_CRYPTO_PRIVATE_KEY (never committed; see .env.example).
 #   The service fails fast at startup if it is missing or malformed.
 meshpay:
+  events:
+    outbox: true
   rate-limit:
     capacity: 10
     refill-rate: 5

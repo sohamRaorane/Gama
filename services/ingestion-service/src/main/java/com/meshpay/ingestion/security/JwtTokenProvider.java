@@ -66,7 +66,11 @@ public class JwtTokenProvider {
                     .build()
                     .parseSignedClaims(token)
                     .getPayload();
-            return claims.getSubject();
+            String bridge = claims.getSubject();
+            if (claims.getExpiration() == null || bridge == null || bridge.isBlank() || bridge.length() > 100) {
+                return null;
+            }
+            return bridge;
         } catch (JwtException | IllegalArgumentException ex) {
             return null;
         }

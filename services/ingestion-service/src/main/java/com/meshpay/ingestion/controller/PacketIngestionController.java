@@ -1,6 +1,9 @@
 package com.meshpay.ingestion.controller;
 
+import com.meshpay.events.PaymentMetrics.Outcome;
 import com.meshpay.ingestion.dto.IngestionRequest;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import com.meshpay.ingestion.dto.IngestionResponse;
 import com.meshpay.ingestion.service.IngestionService;
 import jakarta.validation.Valid;
@@ -27,9 +30,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1/packets")
 @RequiredArgsConstructor
+@Slf4j
 public class PacketIngestionController {
 
     private final IngestionService ingestionService;
+    private final ApplicationEventPublisher events;
 
     /**
      * Accepts an encrypted mesh packet for ingestion.
@@ -49,7 +54,12 @@ public class PacketIngestionController {
 
         // Pass the authenticated identity to the service so it can validate
         // against the body's bridgeId and reject spoofed requests.
-        return ResponseEntity.status(HttpStatus.ACCEPTED)
-                .body(ingestionService.ingest(request, authenticatedBridgeId, correlationId));
+        var response = ingestionService.ingest(request, authenticatedBridgeId, correlationId);
+        if ("PAYMENT".equals(request.type())) {
+            events.publishEvent(Outcome.INGESTED);
+        }
+        log.atInfo().addKeyValue("correlationId", correlationId)
+                .addKeyValue("paymentId", response.packetId()).log("Accepted mesh packet");
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(response);
     }
 }

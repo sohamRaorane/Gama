@@ -1,9 +1,15 @@
 package com.meshpay.ingestion.exception;
 
+import com.meshpay.ingestion.service.InvalidPaymentRecorder.InvalidAttempt;
+import com.meshpay.events.PaymentMetrics.Outcome;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
@@ -40,7 +46,19 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
  * rejected requests reach this handler.
  */
 @RestControllerAdvice
+@RequiredArgsConstructor
 public class GlobalExceptionHandler {
+
+    private final ApplicationEventPublisher events;
+
+    private void reportInvalid(HttpServletRequest request, String reason) {
+        if (request.getUserPrincipal() == null || !"POST".equals(request.getMethod())) {
+            return;
+        }
+        String correlation = request.getHeader("X-Correlation-ID");
+        events.publishEvent(new InvalidAttempt(request.getUserPrincipal().getName(),
+                correlation == null ? UUID.randomUUID().toString() : correlation, reason));
+    }
 
     private static final Logger log = Logger.getLogger(GlobalExceptionHandler.class.getName());
 
@@ -52,6 +70,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, Object>> handleValidation(MethodArgumentNotValidException ex,
                                                                 HttpServletRequest request) {
+        reportInvalid(request, "VALIDATION_ERROR");
         String message = ex.getBindingResult().getFieldErrors().stream()
                 .map(fe -> fe.getField() + ": " + fe.getDefaultMessage())
                 .collect(Collectors.joining(", "));
@@ -66,6 +85,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Map<String, Object>> handleMalformed(HttpMessageNotReadableException ex,
                                                                HttpServletRequest request) {
+        reportInvalid(request, "MALFORMED_REQUEST");
         return buildResponse(HttpStatus.BAD_REQUEST, "MALFORMED_REQUEST", "Request body is missing or malformed", request.getRequestURI());
     }
 
@@ -77,6 +97,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, Object>> handleBadRequest(IllegalArgumentException ex,
                                                                 HttpServletRequest request) {
+        reportInvalid(request, "BRIDGE_ID_MISMATCH");
         return buildResponse(HttpStatus.BAD_REQUEST, "BRIDGE_ID_MISMATCH", ex.getMessage(), request.getRequestURI());
     }
 
@@ -101,6 +122,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(StalePacketException.class)
     public ResponseEntity<Map<String, Object>> handleStale(StalePacketException ex,
                                                            HttpServletRequest request) {
+        reportInvalid(request, "PACKET_EXPIRED");
         return buildResponse(HttpStatus.BAD_REQUEST, "PACKET_EXPIRED", ex.getMessage(), request.getRequestURI());
     }
 
@@ -113,6 +135,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(InvalidPacketTimestampException.class)
     public ResponseEntity<Map<String, Object>> handleInvalidTimestamp(InvalidPacketTimestampException ex,
                                                                       HttpServletRequest request) {
+        reportInvalid(request, "INVALID_PACKET_TIMESTAMP");
         log.warning("Rejected packet with invalid timestamp: " + ex.getReason());
         return buildResponse(HttpStatus.BAD_REQUEST, "INVALID_PACKET_TIMESTAMP", ex.getMessage(),
                 request.getRequestURI());
@@ -127,6 +150,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(InvalidEncryptedPacketException.class)
     public ResponseEntity<Map<String, Object>> handleInvalidEncryptedPacket(InvalidEncryptedPacketException ex,
                                                                             HttpServletRequest request) {
+        reportInvalid(request, "INVALID_ENCRYPTED_PACKET");
         log.warning("Rejected undecryptable packet: " + ex.getDetail());
         return buildResponse(HttpStatus.BAD_REQUEST, "INVALID_ENCRYPTED_PACKET", ex.getMessage(),
                 request.getRequestURI());
@@ -135,10 +159,15 @@ public class GlobalExceptionHandler {
     /**
      * Catch-all handler for any unhandled exception.
      * Returns 500 without leaking stack traces or internal details to the client.
-     * Server-side logging provides the full diagnostic information.
+     * The server log retains diagnostics with the correlation ID for investigation.
      */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleGeneric(Exception ex, HttpServletRequest request) {
+        String correlationId = request.getHeader("X-Correlation-ID");
+        if (correlationId == null || !correlationId.matches("[A-Za-z0-9._-]{1,128}")) {
+            correlationId = "unavailable";
+        }
+        log.log(Level.SEVERE, "Unhandled ingestion exception [correlationId=" + correlationId + "]", ex);
         return buildResponse(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "An unexpected error occurred", request.getRequestURI());
     }
 
@@ -147,6 +176,11 @@ public class GlobalExceptionHandler {
      * Uses LinkedHashMap to preserve field ordering for consistent JSON output.
      */
     private ResponseEntity<Map<String, Object>> buildResponse(HttpStatus status, String error, String message, String path) {
+        if (status == HttpStatus.BAD_REQUEST) {
+            events.publishEvent(Outcome.INVALID);
+        } else if (status == HttpStatus.CONFLICT) {
+            events.publishEvent(Outcome.DUPLICATE);
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("timestamp", Instant.now().toString());
         body.put("status", status.value());

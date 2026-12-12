@@ -1,0 +1,43 @@
+spring:
+  application:
+    name: notification-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://127.0.0.1:5433/notification_db}
+    username: ${DB_USERNAME:meshpay}
+    password: ${DB_PASSWORD:meshpay}
+    driver-class-name: org.postgresql.Driver
+  flyway:
+    enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 9000
+    consumer:
+      group-id: meshpay-notification-v1
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+    listener:
+      ack-mode: record
+server:
+  port: 8085
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  structured:
+    format:
+      console: logstash
+    json:
+      add:
+        service: notification-service

@@ -1,0 +1,15 @@
+# Build a single event consumer and its shared Kafka delivery library.
+# The repository root is the build context.
+FROM maven:3.9-eclipse-temurin-21 AS build
+WORKDIR /app
+COPY services/mesh-events services/mesh-events
+RUN mvn -B -f services/mesh-events/pom.xml install -DskipTests
+
+ARG SERVICE
+COPY services/${SERVICE} consumer
+RUN mvn -B -f consumer/pom.xml package -DskipTests
+
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+COPY --from=build /app/consumer/target/*.jar app.jar
+ENTRYPOINT ["java","-jar","app.jar"]

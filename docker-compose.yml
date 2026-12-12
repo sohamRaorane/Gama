@@ -22,7 +22,7 @@ services:
 
     # Exposes PostgreSQL on the host machine
     ports:
-      - "${POSTGRES_HOST_PORT}:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT}:5432"
 
     # Configures persistent storage and initialization scripts
     volumes:
@@ -67,7 +67,7 @@ services:
 
     # Exposes Redis on the host machine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
 
     # Configures persistent Redis storage
     volumes:
@@ -112,7 +112,7 @@ services:
 
     # Exposes Kafka to the host machine
     ports:
-      - "9092:9092"
+      - "127.0.0.1:9092:9092"
 
     # Configures Kafka and KRaft
     environment:
@@ -189,7 +189,7 @@ services:
     container_name: meshpay-auth
 
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
 
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/auth_db
@@ -212,10 +212,11 @@ services:
     container_name: meshpay-gateway
 
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
 
     environment:
       AUTH_SERVICE_URI: http://auth-service:8081
+      INGESTION_SERVICE_URI: http://ingestion-service:8082
 
     depends_on:
       - auth-service
@@ -236,7 +237,7 @@ services:
     container_name: meshpay-ingestion
 
     ports:
-      - "8082:8082"
+      - "127.0.0.1:8082:8082"
 
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/ingestion_db
@@ -244,6 +245,10 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD}
       JWT_SECRET: ${JWT_SECRET}
       REDIS_HOST: redis
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SETTLEMENT_SERVICE_URI: http://settlement-service:8083
+      FRAUD_SERVICE_URI: http://fraud-service:8084
+      NOTIFICATION_SERVICE_URI: http://notification-service:8085
       # Day 13: RSA private key (base64 PKCS#8) for HybridCryptoService.decrypt.
       # The service fails fast at startup if this is missing.
       MESH_CRYPTO_PRIVATE_KEY: ${MESH_CRYPTO_PRIVATE_KEY}
@@ -257,6 +262,137 @@ services:
     networks:
       - meshpay-network
 
+
+  # Each consumer uses its own Flyway schema, inbox and consumer group.
+  settlement-service:
+    build:
+      context: .
+      dockerfile: services/Dockerfile.consumer
+      args:
+        SERVICE: settlement-service
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/settlement_db
+      DB_USERNAME: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    networks:
+      - meshpay-network
+
+  # Each consumer uses its own Flyway schema, inbox and consumer group.
+  fraud-service:
+    build:
+      context: .
+      dockerfile: services/Dockerfile.consumer
+      args:
+        SERVICE: fraud-service
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/fraud_db
+      DB_USERNAME: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      REDIS_HOST: redis
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - meshpay-network
+
+  # Each consumer uses its own Flyway schema, inbox and consumer group.
+  notification-service:
+    build:
+      context: .
+      dockerfile: services/Dockerfile.consumer
+      args:
+        SERVICE: notification-service
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/notification_db
+      DB_USERNAME: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    networks:
+      - meshpay-network
+
+  # Runs a disposable virtual device and forwards packets through the gateway.
+  mesh-simulator:
+    build:
+      context: .
+      dockerfile: mesh-simulator/Dockerfile
+    environment:
+      GATEWAY_URI: http://gateway-service:8080
+      SERVER_PORT: 8086
+    ports:
+      - "127.0.0.1:${SIMULATOR_HOST_PORT:-8086}:8086"
+    depends_on:
+      - gateway-service
+    networks:
+      - meshpay-network
+
+  # Serves the lifecycle dashboard and proxies simulation API requests.
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-5173}:80"
+    depends_on:
+      - mesh-simulator
+    networks:
+      - meshpay-network
+
+  # Scrapes the named Actuator counters from each service.
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"
+    volumes:
+      - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - gateway-service
+      - auth-service
+      - ingestion-service
+      - settlement-service
+      - fraud-service
+      - notification-service
+    networks:
+      - meshpay-network
+
+  # Provides a local dashboard for payment, fraud and delivery counters.
+  grafana:
+    image: grafana/grafana:13.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-meshpay-local-only}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3000}:3000"
+    volumes:
+      - ./infrastructure/monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./infrastructure/monitoring/grafana/dashboards/provider.yml:/etc/grafana/provisioning/dashboards/provider.yml:ro
+      - ./infrastructure/monitoring/grafana/dashboards/meshpay.json:/var/lib/grafana/dashboards/meshpay.json:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - meshpay-network
 
 # Defines the Docker networks used by MeshPay
 networks:
@@ -288,3 +424,9 @@ volumes:
 
     # Gives the Kafka volume a fixed name
     name: meshpay-kafka-data
+
+  prometheus_data:
+    name: meshpay-prometheus-data
+
+  grafana_data:
+    name: meshpay-grafana-data

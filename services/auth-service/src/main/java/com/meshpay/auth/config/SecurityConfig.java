@@ -42,7 +42,7 @@ public class SecurityConfig {
                         .requestMatchers(
                                 "/api/v1/auth/bridges/register",
                                 "/api/v1/auth/login",
-                                "/actuator/health"
+                                "/actuator/health", "/actuator/prometheus"
                         ).permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)

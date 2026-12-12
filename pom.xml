@@ -17,7 +17,20 @@
         <module>services/gateway-service</module>
         <module>services/auth-service</module>
         <module>mesh-simulator</module>
+        <module>services/mesh-events</module>
         <module>services/ingestion-service</module>
+        <module>services/settlement-service</module>
+        <module>services/fraud-service</module>
+        <module>services/notification-service</module>
     </modules>
+
+    <profiles>
+        <profile>
+            <id>integration</id>
+            <modules>
+                <module>integration-tests</module>
+            </modules>
+        </profile>
+    </profiles>
 
 </project>

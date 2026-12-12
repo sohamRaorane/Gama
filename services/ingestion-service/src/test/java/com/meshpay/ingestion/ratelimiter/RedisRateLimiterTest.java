@@ -40,6 +40,18 @@ class RedisRateLimiterTest {
         rateLimiter = new RedisRateLimiter(template, CAPACITY, REFILL_RATE);
     }
 
+    @Test
+    void shouldClampExistingTokensAsSoonAsReputationDrops() {
+        String bridge = "bridge-flagged";
+        assertTrue(rateLimiter.attemptConsume(bridge));
+        new StringRedisTemplate(connectionFactory).opsForValue().set("meshpay:reputation:" + bridge, "70");
+
+        assertTrue(rateLimiter.attemptConsume(bridge));
+        assertTrue(rateLimiter.attemptConsume(bridge));
+        assertFalse(rateLimiter.attemptConsume(bridge));
+        assertTrue(rateLimiter.attemptConsume("bridge-unflagged"));
+    }
+
     @AfterEach
     void tearDown() {
         if (connectionFactory != null) {

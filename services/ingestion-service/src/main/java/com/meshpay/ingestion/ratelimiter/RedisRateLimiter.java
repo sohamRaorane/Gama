@@ -21,6 +21,15 @@ public class RedisRateLimiter implements RateLimiter {
             local refillRate = tonumber(ARGV[2])
             local now = tonumber(ARGV[3])
 
+            -- Three confirmed flags reduce a default bucket from 10 to 2.
+            -- Read the current score in the same operation as the debit so
+            -- the next submission also clamps any unused burst tokens.
+            local reputation = tonumber(redis.call('GET', KEYS[2]) or '100')
+            if reputation <= 70 then
+                capacity = math.max(1, math.floor(capacity / 5))
+                refillRate = math.max(1, math.floor(refillRate / 5))
+            end
+
             local data = redis.call('HMGET', key, 'tokens', 'ts')
             local tokens = tonumber(data[1])
             local ts = tonumber(data[2])
@@ -69,7 +78,7 @@ public class RedisRateLimiter implements RateLimiter {
     public boolean attemptConsume(String bridgeId) {
         String key = KEY_PREFIX + bridgeId;
         try {
-            Long result = redisTemplate.execute(consumeScript, List.of(key),
+            Long result = redisTemplate.execute(consumeScript, List.of(key, "meshpay:reputation:" + bridgeId),
                     String.valueOf(capacity),
                     String.valueOf(refillRate),
                     String.valueOf(Instant.now().toEpochMilli()));

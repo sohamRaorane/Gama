@@ -1,222 +1,91 @@
 # High-Level Design
 
-## Purpose
+## Purpose and scope
 
-This document describes the MeshPay system architecture, service boundaries, data ownership, and communication patterns. It reflects the actual state of the repository — distinguishing what is currently implemented from what is planned for Phase 2.
+MeshPay is a local distributed-systems simulation of an offline payment mesh. A simulated sender encrypts a payment instruction, relays it through virtual devices to a bridge, and sends it through the API gateway. The backend authenticates the bridge, accepts and decrypts the packet, settles the payment, evaluates fraud signals, and records a notification.
 
-## System Overview
+This describes the code currently in the repository. It is not a UPI/NPCI integration, banking service, or production deployment design.
 
-MeshPay is a distributed-systems simulation for offline UPI-style payments over a device-to-device mesh network. A mesh simulator generates payment requests that flow through an API gateway, get authenticated, ingested, evaluated for fraud, settled, and result in notifications.
-
-## Architecture Diagram
+## System view
 
 ```mermaid
 flowchart LR
-    Client["Mesh Simulator<br/>(future)"]
-    Gateway["API Gateway<br/>:8080<br/>✅ implemented"]
-    Auth["Auth Service<br/>:8081<br/>✅ implemented"]
-    Ingestion["Ingestion Service<br/>(future)"]
-    Kafka["Apache Kafka<br/>✅ infrastructure"]
-    Settlement["Settlement Service<br/>(future)"]
-    Fraud["Fraud Service<br/>(future)"]
-    Notification["Notification Service<br/>(future)"]
-    PostgreSQL["PostgreSQL<br/>✅ infrastructure"]
-    Redis["Redis<br/>✅ infrastructure"]
-    Dashboard["Dashboard<br/>(future)"]
-
-    Client -->|"HTTP"| Gateway
-    Gateway -->|"HTTP /api/v1/auth/**"| Auth
-    Gateway -->|"HTTP (future)"| Ingestion
-
-    Auth -->|"JDBC"| PostgreSQL
-    Ingestion -->|"JDBC"| PostgreSQL
-
-    Ingestion -->|"publish"| Kafka
-    Kafka -->|"consume"| Settlement
-    Kafka -->|"consume"| Fraud
-    Kafka -->|"consume"| Notification
-
-    Settlement -->|"JDBC"| PostgreSQL
-    Fraud -->|"JDBC"| PostgreSQL
-    Fraud -->|"Redis"| Redis
-    Notification -->|"JDBC"| PostgreSQL
-
-    Settlement -->|"events"| Dashboard
-
-    style Gateway fill:#4caf50,color:#fff
-    style Auth fill:#4caf50,color:#fff
-    style Kafka fill:#2196f3,color:#fff
-    style PostgreSQL fill:#2196f3,color:#fff
-    style Redis fill:#2196f3,color:#fff
-    style Ingestion fill:#9e9e9e,color:#fff
-    style Settlement fill:#9e9e9e,color:#fff
-    style Fraud fill:#9e9e9e,color:#fff
-    style Notification fill:#9e9e9e,color:#fff
-    style Client fill:#9e9e9e,color:#fff
-    style Dashboard fill:#9e9e9e,color:#fff
+    UI[Web dashboard] --> SIM[Mesh simulator :8086]
+    SIM --> GW[API gateway :8080]
+    GW --> AUTH[Auth service :8081]
+    GW --> ING[Ingestion service :8082]
+    AUTH --> AUTHDB[(auth_db)]
+    ING --> INGDB[(ingestion_db)]
+    ING --> REDIS[(Redis)]
+    ING -->|outbox publisher| K[Kafka]
+    K --> SET[Settlement service]
+    K --> FRAUD[Fraud service]
+    K --> NOTIFY[Notification service]
+    SET --> SETDB[(settlement_db)]
+    SET -->|outbox publisher| K
+    FRAUD --> FDB[(fraud_db)]
+    FRAUD --> REDIS
+    FRAUD -->|outbox publisher, risk flags| K
+    NOTIFY --> NDB[(notification_db)]
+    ING -. status aggregation over HTTP .-> SET
+    ING -. status aggregation over HTTP .-> FRAUD
+    ING -. status aggregation over HTTP .-> NOTIFY
 ```
 
-Green = currently implemented. Gray = planned for Phase 2. Blue = infrastructure.
+All services run as separate Spring Boot processes/containers and own their schema in separate PostgreSQL databases. Kafka carries asynchronous events. The gateway is the public HTTP entry point for auth and packet APIs; the simulator and frontend are local demo components.
 
-## Service Responsibilities
+## Service boundaries
 
-### API Gateway (implemented)
+| Component | Owns | Main responsibility |
+|---|---|---|
+| Gateway | No application database | Routes auth and packet requests, validates or creates `X-Correlation-ID`, returns it on the response. |
+| Auth service | `auth_db` | Registers bridge credentials, stores BCrypt hashes, issues and validates bridge JWTs. |
+| Ingestion service | `ingestion_db` | Authenticated packet intake, packet identity/freshness checks, RSA/AES decryption, nonce and fingerprint idempotency, atomic packet plus outbox persistence. |
+| Settlement service | `settlement_db` | Idempotent payment transitions, optimistic balance updates, balanced append-only ledger, settlement result outbox. |
+| Fraud service | `fraud_db` and Redis keys | Consumes payment events, evaluates amount/velocity/repeated-invalid rules, records risk and flags, updates bridge reputation. |
+| Notification service | `notification_db` | Consumes settled/failed/fraud events and records notification status. It does not call an external push or email provider. |
+| Mesh simulator | In-memory runs | Creates a virtual mesh path, encrypts instructions, submits through the gateway, and polls status. |
+| Frontend | Browser state | Presents the local simulator and payment lifecycle. |
 
-- Entry point for all client HTTP requests
-- Routes requests to downstream services
-- Generates and propagates `X-Correlation-ID`
-- Rate-limit integration point (stub — currently allows all)
-- Runs on port 8080
-- Built with Spring Cloud Gateway (reactive/WebFlux)
+## Payment flow
 
-### Auth Service (implemented)
+1. The simulator registers a demo bridge and obtains a JWT from the gateway's auth route. The generated secret is discarded after login; the simulator's in-memory run/token state expires after 15 minutes, while Auth keeps the bridge row until its database is reset.
+2. The simulator retrieves the ingestion service's RSA public key, encrypts a `PaymentInstruction`, and relays a `MeshPacket` through virtual sender/relay/bridge objects.
+3. The bridge submits the Base64-encoded JSON packet to `POST /api/v1/packets` with a bearer token and correlation ID.
+4. Ingestion validates the bridge identity and request time, claims the packet fingerprint in Redis, decrypts the instruction, checks its timestamp and nonce, and writes the packet and `PaymentCreated` outbox record in one database transaction. `signedAt` is a timestamp field, not a digital sender signature; only the bridge upload identity is authenticated, and account ownership is not checked.
+5. The shared outbox publisher sends pending events to Kafka with the packet ID as key, then marks the row published after the broker acknowledges it.
+6. Settlement consumes `PaymentCreated`, deduplicates by `eventId`, checks the risk hook and account balances, updates accounts with version predicates, inserts debit and credit ledger rows, transitions status, and creates a `PaymentSettled` or `PaymentFailed` outbox event in one transaction.
+7. Fraud consumes creation and settlement events. It records risk, velocity and invalid-attempt state, and emits `FraudFlagged` for a high-risk result. Fraud evaluation is asynchronous and does not block the settlement transaction; settlement's current risk hook is a permissive stub.
+8. Notification consumes settlement and fraud events and records database notification/status rows. No external notification is sent.
+9. An authenticated bridge can poll `GET /api/v1/packets/{id}` through the gateway for event, settlement, fraud and notification evidence.
 
-- Bridge registration with BCrypt credential hashing
-- Credential verification and JWT token issuance
-- JWT validation for protected endpoints
-- Owns `auth_db`
-- Runs on port 8081
-- Built with Spring Boot, Spring Security, JPA, Flyway
+## Reliability and observability
 
-### Ingestion Service (planned)
+- Ingestion, settlement, and fraud use a database outbox. Notification records consumed events in its database but has no outbox.
+- Consumers use a `processed_events` inbox and unique event IDs so repeated delivery does not repeat database effects.
+- Kafka listener failures get the original attempt plus two retry attempts, with 1-second then 2-second backoff. Retry and dead-letter topics are service-specific.
+- DLT handlers are not auto-started. `com.meshpay.events.ReplayDeadLetter` replays one selected partition/offset to the original topic, optionally using a corrected payload file while retaining the message key.
+- Logs are structured and include service identity and correlation data. Prometheus scrapes are exposed at `/actuator/prometheus` on the six backend services.
+- Ingestion's Redis rate limiter fails closed with HTTP 429 when Redis is unavailable. Redis idempotency claims are separate from the PostgreSQL unique constraints that protect packet fingerprints/nonces.
 
-- Receives validated payment requests
-- Performs idempotency checks
-- Publishes `PaymentSubmitted` events to Kafka
-- Owns `ingestion_db`
+## Data ownership
 
-### Settlement Service (planned)
+The local Compose stack provisions one PostgreSQL container with five service databases: `auth_db`, `ingestion_db`, `settlement_db`, `fraud_db`, and `notification_db`. Services communicate through Kafka or the ingestion status aggregator's internal HTTP calls; no service reads another service's database.
 
-- Processes payment lifecycle transitions
-- Validates account balances
-- Maintains ledger entries
-- Publishes `PaymentSettled` events to Kafka
-- Owns `settlement_db`
+## Runtime ports
 
-### Fraud Service (planned)
+| Component | Port |
+|---|---:|
+| Gateway | 8080 |
+| Auth | 8081 |
+| Ingestion | 8082 |
+| Settlement | 8083 (container network) |
+| Fraud | 8084 (container network) |
+| Notification | 8085 (container network) |
+| Simulator | 8086 |
+| Frontend | 5173 on host by default |
+| PostgreSQL / Redis / Kafka | 5433 / 6379 / 9092 on host by default |
 
-- Rule-based fraud evaluation
-- Velocity checks using Redis
-- Risk classification and bridge reputation
-- Publishes fraud evaluation results to Kafka
-- Owns `fraud_db`
+## Explicit limitations
 
-### Notification Service (planned)
-
-- Handles notification dispatch after settlement or fraud events
-- Owns `notification_db`
-
-### Mesh Simulator (planned)
-
-- Simulates mesh network payment clients
-- Generates test requests for the full payment flow
-
-## Data Ownership
-
-Each service owns its logical database. One PostgreSQL container is used for local development, but databases provide service-level ownership boundaries.
-
-| Service | Database | Status |
-|---------|----------|--------|
-| Auth Service | `auth_db` | ✅ implemented |
-| Ingestion Service | `ingestion_db` | planned |
-| Settlement Service | `settlement_db` | planned |
-| Fraud Service | `fraud_db` | planned |
-| Notification Service | `notification_db` | planned |
-
-Services must not directly access each other's databases. Cross-service data access happens through Kafka events or service APIs.
-
-## Communication Patterns
-
-### Synchronous (HTTP)
-
-| From | To | Protocol | Status |
-|------|----|----------|--------|
-| Client | Gateway | HTTP | planned (mesh simulator) |
-| Gateway | Auth Service | HTTP | ✅ implemented |
-| Gateway | Ingestion Service | HTTP | planned |
-
-All synchronous traffic flows through the Gateway. Services are not called directly by clients.
-
-### Asynchronous (Kafka)
-
-| Topic | Producer | Consumer | Status |
-|-------|----------|----------|--------|
-| `meshpay.payment.ingested` | Ingestion Service | Settlement Service | planned |
-| `meshpay.payment.settled` | Settlement Service | Fraud Service, Notification Service | planned |
-| `meshpay.fraud.events` | Fraud Service | Settlement Service | planned |
-| `meshpay.notification.events` | Notification Service | — | planned |
-| `meshpay.dead-letter` | Any service | Operations | planned |
-
-All asynchronous communication uses the event envelope contract defined in [event-contracts.md](event-contracts.md).
-
-## Failure Boundaries
-
-| Boundary | Failure Mode | Current Behavior |
-|----------|-------------|-----------------|
-| Client → Gateway | Network error | Client receives connection error |
-| Gateway → Auth Service | Auth Service down | Gateway returns 5xx (does not fake success) |
-| Service → Kafka | Kafka unavailable | Planned: events queue locally, retry |
-| Kafka → Consumer | Consumer processing error | Planned: dead-letter queue |
-| Service → PostgreSQL | Database unavailable | Planned: service fails fast, health check reports DOWN |
-| Service → Redis | Redis unavailable | Planned: degraded mode (no velocity checks) |
-
-Correlation IDs are preserved across failure boundaries. When Auth Service is down, the Gateway still returns the `X-Correlation-ID` in its error response.
-
-## Infrastructure
-
-| Component | Version | Port | Purpose |
-|-----------|---------|------|---------|
-| PostgreSQL | 18 | 5433 | Relational storage (5 logical databases) |
-| Redis | 8.10.1 | 6379 | Fast state: idempotency, velocity, rate limiting |
-| Apache Kafka | 4.3.1 (KRaft) | 9092 | Event backbone |
-
-Kafka runs in KRaft mode — no ZooKeeper dependency.
-
-## Architectural Constraints
-
-- Services are independently deployable
-- Each service owns its data
-- Cross-service data access is forbidden — use APIs or events
-- All events follow the canonical envelope contract
-- Timestamps are UTC
-- Correlation IDs propagate across all boundaries
-- No service directly calls another service's database
-
-## Phase 1 / Phase 2 Boundary
-
-### Phase 1 (complete after Day 4)
-
-- Infrastructure: PostgreSQL, Redis, Kafka
-- Auth Service: bridge registration, JWT authentication
-- API Gateway: routing, correlation ID, rate-limit stub
-- Event contract and high-level design documentation
-
-### Phase 2 (starts after Day 4)
-
-- Ingestion Service and event production
-- Settlement Service and payment lifecycle
-- Fraud Service and risk evaluation
-- Notification Service
-- Kafka producer/consumer implementations
-- Payment processing pipeline
-- Mesh Simulator
-- Dashboard
-
-## Current Implementation Status
-
-| Component | Status |
-|-----------|--------|
-| PostgreSQL (docker) | ✅ running |
-| Redis (docker) | ✅ running |
-| Kafka (docker) | ✅ running |
-| Auth Service | ✅ implemented and tested |
-| API Gateway | ✅ implemented and tested |
-| Gateway → Auth routing | ✅ working |
-| Correlation ID | ✅ working |
-| Rate limit stub | ✅ working |
-| Ingestion Service | .gitkeep placeholder |
-| Settlement Service | .gitkeep placeholder |
-| Fraud Service | .gitkeep placeholder |
-| Notification Service | .gitkeep placeholder |
-| Mesh Simulator | .gitkeep placeholder |
-| Frontend / Dashboard | .gitkeep placeholder |
+The Compose stack is a local simulation. It uses a single Kafka broker and PostgreSQL server; it has no replicated cluster, bank network, real account provider, production key management, external notification gateway, or business-grade fraud model. Settlement seeds `user-123` and `user-456` for demo use. Functional end-to-end coverage is in `integration-tests`; it does not replace a dependency vulnerability scan or production load qualification.

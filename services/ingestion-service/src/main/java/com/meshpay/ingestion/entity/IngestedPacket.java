@@ -69,7 +69,7 @@ public class IngestedPacket {
      * NOT a server-side timestamp — this is what the bridge claims as the send time.
      * Used by Phase 3 for freshness/replay detection (compare against created_at).
      */
-    @Column(name = "timestamp", nullable = false, columnDefinition = "VARCHAR(26)")
+    @Column(name = "timestamp", nullable = false, columnDefinition = "TEXT")
     private String timestamp;
 
     @CreationTimestamp
