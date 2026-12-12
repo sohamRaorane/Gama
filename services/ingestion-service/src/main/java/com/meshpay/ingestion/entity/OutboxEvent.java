@@ -50,6 +50,7 @@ public class OutboxEvent {
     /**
      * Creates the pending outbox record for an accepted packet.
      *
+     * @param eventId stable identity retained across publisher retries
      * @param packetId identifier used as the payment aggregate key
      * @param payload serialized event payload
      */

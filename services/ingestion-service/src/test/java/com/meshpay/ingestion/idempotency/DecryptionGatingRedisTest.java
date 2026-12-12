@@ -159,7 +159,7 @@ class DecryptionGatingRedisTest {
 
         // The packet that reached persistence is the same one that was decrypted.
         var savedCaptor = org.mockito.ArgumentCaptor.forClass(IngestedPacket.class);
-        verify(repository, times(1)).save(savedCaptor.capture());
+        verify(repository, times(1)).saveAndFlush(savedCaptor.capture());
         assertEquals(payload, savedCaptor.getValue().getEncryptedPayload());
 
         // Exactly one claim key exists, and it is in the packet_hash namespace only.
@@ -184,7 +184,7 @@ class DecryptionGatingRedisTest {
 
         assertEquals("Packet has already been submitted", ex.getMessage());
         verify(decryptionService, times(1)).decrypt(any());
-        verify(repository, times(1)).save(any(IngestedPacket.class));
+        verify(repository, times(1)).saveAndFlush(any(IngestedPacket.class));
         assertEquals(1, claimKeys().size(), "the duplicate must not create a second claim");
     }
 
@@ -210,7 +210,7 @@ class DecryptionGatingRedisTest {
 
         // Still exactly one decrypt in total: bridge-B lost the shared claim and never decrypted.
         verify(decryptionService, times(1)).decrypt(any());
-        verify(repository, times(1)).save(any(IngestedPacket.class));
+        verify(repository, times(1)).saveAndFlush(any(IngestedPacket.class));
         assertEquals(1, claimKeys().size(), "both bridges contend for one shared claim key");
     }
 
@@ -261,7 +261,7 @@ class DecryptionGatingRedisTest {
         assertEquals("PENDING", first.status());
         assertEquals("PENDING", second.status());
         verify(decryptionService, times(2)).decrypt(any());
-        verify(repository, times(2)).save(any(IngestedPacket.class));
+        verify(repository, times(2)).saveAndFlush(any(IngestedPacket.class));
         assertEquals(2, claimKeys().size(), "different packets must be independent claims");
         assertFalse(claimKeys().isEmpty());
     }

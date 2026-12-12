@@ -9,6 +9,7 @@ import com.meshpay.ingestion.dto.IngestionResponse;
 import com.meshpay.ingestion.entity.IngestedPacket;
 import com.meshpay.ingestion.entity.OutboxEvent;
 import com.meshpay.ingestion.exception.DuplicatePacketException;
+import com.meshpay.ingestion.exception.InvalidEncryptedPacketException;
 import com.meshpay.ingestion.freshness.PacketFreshnessValidator;
 import com.meshpay.ingestion.idempotency.IdempotencyService;
 import com.meshpay.ingestion.idempotency.PacketFingerprintService;
@@ -16,7 +17,6 @@ import com.meshpay.ingestion.repository.IngestedPacketRepository;
 import com.meshpay.ingestion.repository.OutboxEventRepository;
 import java.util.UUID;
 import java.time.Instant;
-import java.util.logging.Logger;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import lombok.RequiredArgsConstructor;
@@ -31,7 +31,7 @@ import org.springframework.transaction.annotation.Transactional;
  * request body's bridgeId to prevent identity spoofing. A bridge authenticated
  * as bridge-001 cannot submit a packet claiming to be bridge-999.
  *
- * Pipeline (Day 10 → Day 13), in this exact order:
+ * Pipeline (Day 10 → Day 15), in this exact order:
  *
  * <pre>
  *   identity check          (400 spoofing)
@@ -44,7 +44,7 @@ import org.springframework.transaction.annotation.Transactional;
  *       ↓                    ★ staleness STOPS here: decryption is never reached
  *   HybridCryptoService     (Day 13, decrypt → PaymentInstruction)
  *       ↓
- *   persistence             (existing Day 10 processing)
+ *   persistence             (packet, nonce and payment.created in one transaction)
  * </pre>
  *
  * Authentication (401) and rate limiting (429) already ran in
@@ -57,8 +57,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class IngestionService {
-
-    private static final Logger log = Logger.getLogger(IngestionService.class.getName());
 
     private final IngestedPacketRepository repository;
     private final PacketFingerprintService fingerprintService;
@@ -121,11 +119,14 @@ public class IngestionService {
         // the packet is both unseen (claim won) and fresh. Delegates to
         // HybridCryptoService; failures surface as 400, never as leaked crypto detail.
         PaymentInstruction instruction = decryptionService.decrypt(request);
-        // The recovered instruction is the real object produced by HybridCryptoService,
-        // not fabricated data. Its authoritative payment fields are persisted only in
-        // the outbox event so Settlement can process payment.created; they stay out of logs.
-        log.fine("PaymentInstruction recovered for packet " + packetHash.substring(0, 12)
-                + " (signedAt=" + instruction.signedAt() + ")");
+        // Re-encryption changes the packet fingerprint. Only the decrypted sender,
+        // nonce and signing time identify the original payment in that case.
+        freshnessValidator.validate(instruction.signedAt().toString());
+        if (instruction.nonce().isBlank() || instruction.nonce().length() > 128
+                || instruction.senderId().isBlank() || instruction.senderId().length() > 64
+                || instruction.receiverId().isBlank() || instruction.receiverId().length() > 64) {
+            throw new InvalidEncryptedPacketException("Invalid payment metadata");
+        }
 
         // Persist the packet. bridgeId is now guaranteed to match the JWT identity.
         // timestamp is stored for downstream correlation with the freshness decision.
@@ -139,20 +140,31 @@ public class IngestionService {
                 request.timestamp()
         );
 
+        if ("PAYMENT".equals(packet.getType())) {
+            packet.setPaymentNonce(instruction.nonce());
+        }
+
         // Flush the packet insert now so a database-level fingerprint collision can
         // be reported as the same 409 as Redis, even if that Redis claim expired.
         try {
             repository.saveAndFlush(packet);
         } catch (DataIntegrityViolationException ex) {
-            if (isPacketHashConstraintViolation(ex)) {
+            String constraint = constraintName(ex);
+            if ("uq_packets_packet_hash".equals(constraint)) {
                 throw new DuplicatePacketException(packetHash);
+            }
+            if ("uq_packets_sender_nonce".equals(constraint)) {
+                throw new InvalidEncryptedPacketException("Payment nonce already used");
             }
             throw ex;
         }
 
         // The outbox row shares this transaction with the packet row. If either write
         // fails, Spring rolls both back; Kafka publication is handled in a later phase.
-        outboxRepository.save(createPaymentCreatedEvent(packet, instruction, correlationId));
+        // HEARTBEAT and STATUS messages must never initiate a transfer.
+        if ("PAYMENT".equals(packet.getType())) {
+            outboxRepository.save(createPaymentCreatedEvent(packet, instruction, correlationId));
+        }
 
         return IngestionResponse.acknowledged(packet.getPacketId().toString());
     }
@@ -195,15 +207,15 @@ public class IngestionService {
         }
     }
 
-    private boolean isPacketHashConstraintViolation(DataIntegrityViolationException exception) {
+    private String constraintName(DataIntegrityViolationException exception) {
         Throwable cause = exception;
         while (cause != null) {
             if (cause instanceof ConstraintViolationException constraintViolation) {
-                return "uq_packets_packet_hash".equals(constraintViolation.getConstraintName());
+                return constraintViolation.getConstraintName();
             }
             cause = cause.getCause();
         }
-        return false;
+        return null;
     }
 
     private record PaymentCreatedPayload(

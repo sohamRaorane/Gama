@@ -42,6 +42,10 @@ public class IngestedPacket {
     @Column(name = "packet_hash", length = 64, unique = true)
     private String packetHash;
 
+    // A sender cannot reuse a payment nonce, even through a different bridge.
+    @Column(name = "payment_nonce", length = 128)
+    private String paymentNonce;
+
     @Column(name = "encrypted_payload", nullable = false, columnDefinition = "TEXT")
     private String encryptedPayload;
 
@@ -96,6 +100,7 @@ public class IngestedPacket {
                 null,
                 UUID.randomUUID(),
                 packetHash,
+                null,
                 encryptedPayload,
                 bridgeId,
                 senderId,

@@ -88,7 +88,7 @@ class PacketIngestionSecurityTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.error").value("UNAUTHORIZED"));
 
-        verify(ingestionService, never()).ingest(any(), any());
+        verify(ingestionService, never()).ingest(any(), any(), any());
     }
 
     @Test
@@ -100,7 +100,7 @@ class PacketIngestionSecurityTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.error").value("UNAUTHORIZED"));
 
-        verify(ingestionService, never()).ingest(any(), any());
+        verify(ingestionService, never()).ingest(any(), any(), any());
     }
 
     @Test
@@ -129,7 +129,7 @@ class PacketIngestionSecurityTest {
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.error").value("RATE_LIMIT_EXCEEDED"));
 
-        verify(ingestionService, never()).ingest(any(), any());
+        verify(ingestionService, never()).ingest(any(), any(), any());
     }
 
     @Test
@@ -202,6 +202,6 @@ class PacketIngestionSecurityTest {
                         .content(VALID_BODY))
                 .andExpect(status().isUnauthorized());
 
-        verify(ingestionService, never()).ingest(any(), any());
+        verify(ingestionService, never()).ingest(any(), any(), any());
     }
 }
