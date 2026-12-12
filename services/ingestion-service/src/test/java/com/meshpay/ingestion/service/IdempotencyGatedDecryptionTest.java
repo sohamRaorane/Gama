@@ -16,6 +16,8 @@ import com.meshpay.ingestion.idempotency.IdempotencyService;
 import com.meshpay.ingestion.idempotency.PacketCanonicalizer;
 import com.meshpay.ingestion.idempotency.PacketFingerprintService;
 import com.meshpay.ingestion.repository.IngestedPacketRepository;
+import com.meshpay.ingestion.repository.OutboxEventRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.security.KeyPair;
 import java.time.Clock;
 import java.time.Instant;
@@ -86,13 +88,13 @@ class IdempotencyGatedDecryptionTest {
         fingerprintService = new PacketFingerprintService(new PacketCanonicalizer());
         freshnessValidator = new PacketFreshnessValidator(Clock.fixed(NOW, ZoneOffset.UTC), WINDOW_SECONDS, 30);
         repository = mock(IngestedPacketRepository.class);
-        when(repository.save(any(IngestedPacket.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repository.saveAndFlush(any(IngestedPacket.class))).thenAnswer(inv -> inv.getArgument(0));
 
         idempotencyService = mock(IdempotencyService.class);
         when(idempotencyService.tryClaim(any())).thenAnswer(inv -> claimedHashes.add(inv.getArgument(0)));
 
         ingestionService = new IngestionService(repository, fingerprintService, idempotencyService,
-                freshnessValidator, decryptionService);
+                freshnessValidator, decryptionService, mock(OutboxEventRepository.class), new ObjectMapper());
         decryptCalls.set(0);
         claimedHashes.clear();
     }
@@ -136,9 +138,9 @@ class IdempotencyGatedDecryptionTest {
             IngestionResponse response = ingestionService.ingest(
                     requestAt(NOW.minusSeconds(10), payload), "bridge-001");
 
-            assertEquals("RECEIVED", response.status());
+            assertEquals("PENDING", response.status());
             assertEquals(1, decryptCalls.get(), "a fresh unseen packet must decrypt exactly once");
-            verify(repository).save(any(IngestedPacket.class));
+            verify(repository).saveAndFlush(any(IngestedPacket.class));
         }
     }
 
@@ -159,7 +161,7 @@ class IdempotencyGatedDecryptionTest {
             assertEquals("Packet has already been submitted", ex.getMessage());
             assertEquals(1, decryptCalls.get(),
                     "the duplicate must NOT trigger a second HybridCryptoService.decrypt call");
-            verify(repository, times(1)).save(any(IngestedPacket.class));
+            verify(repository, times(1)).saveAndFlush(any(IngestedPacket.class));
         }
     }
 
@@ -209,7 +211,7 @@ class IdempotencyGatedDecryptionTest {
 
             assertEquals(2, decryptCalls.get(),
                     "idempotency must be per packet, not a global lock — both packets decrypt");
-            verify(repository, times(2)).save(any(IngestedPacket.class));
+            verify(repository, times(2)).saveAndFlush(any(IngestedPacket.class));
         }
     }
 }

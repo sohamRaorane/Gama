@@ -12,6 +12,8 @@ import com.meshpay.ingestion.exception.DuplicatePacketException;
 import com.meshpay.ingestion.exception.StalePacketException;
 import com.meshpay.ingestion.freshness.PacketFreshnessValidator;
 import com.meshpay.ingestion.repository.IngestedPacketRepository;
+import com.meshpay.ingestion.repository.OutboxEventRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.meshpay.ingestion.service.IngestionService;
 import java.security.KeyPair;
 import java.time.Clock;
@@ -98,10 +100,10 @@ class DecryptionGatingRedisTest {
                 new PacketFreshnessValidator(Clock.fixed(NOW, ZoneOffset.UTC), WINDOW_SECONDS, 30);
 
         repository = mock(IngestedPacketRepository.class);
-        when(repository.save(any(IngestedPacket.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repository.saveAndFlush(any(IngestedPacket.class))).thenAnswer(inv -> inv.getArgument(0));
 
         ingestionService = new IngestionService(repository, fingerprintService, idempotencyService,
-                freshnessValidator, decryptionService);
+                freshnessValidator, decryptionService, mock(OutboxEventRepository.class), new ObjectMapper());
 
         // Each test starts from an empty claim namespace.
         Set<String> existing = claimKeys();
@@ -146,7 +148,7 @@ class DecryptionGatingRedisTest {
         IngestionResponse response = ingestionService.ingest(
                 requestFor("bridge-001", NOW.minusSeconds(10), payload), "bridge-001");
 
-        assertEquals("RECEIVED", response.status());
+        assertEquals("PENDING", response.status());
         verify(decryptionService, times(1)).decrypt(any());
 
         // Explicitly prove the real round trip: decoding + HybridCryptoService.decrypt
@@ -174,7 +176,7 @@ class DecryptionGatingRedisTest {
         IngestionRequest request = requestFor("bridge-001", NOW.minusSeconds(10), payload);
 
         IngestionResponse first = ingestionService.ingest(request, "bridge-001");
-        assertEquals("RECEIVED", first.status());
+        assertEquals("PENDING", first.status());
         verify(decryptionService, times(1)).decrypt(any());
 
         DuplicatePacketException ex = assertThrows(DuplicatePacketException.class,
@@ -200,7 +202,7 @@ class DecryptionGatingRedisTest {
                 "bridge identity must not be part of packet identity");
 
         IngestionResponse responseA = ingestionService.ingest(fromBridgeA, "bridge-A");
-        assertEquals("RECEIVED", responseA.status());
+        assertEquals("PENDING", responseA.status());
         verify(decryptionService, times(1)).decrypt(any());
 
         assertThrows(DuplicatePacketException.class,
@@ -256,8 +258,8 @@ class DecryptionGatingRedisTest {
         IngestionResponse second = ingestionService.ingest(
                 requestFor("bridge-B", NOW.minusSeconds(5), payloadTwo), "bridge-B");
 
-        assertEquals("RECEIVED", first.status());
-        assertEquals("RECEIVED", second.status());
+        assertEquals("PENDING", first.status());
+        assertEquals("PENDING", second.status());
         verify(decryptionService, times(2)).decrypt(any());
         verify(repository, times(2)).save(any(IngestedPacket.class));
         assertEquals(2, claimKeys().size(), "different packets must be independent claims");

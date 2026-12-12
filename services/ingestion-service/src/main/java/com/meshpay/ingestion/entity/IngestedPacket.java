@@ -38,6 +38,10 @@ public class IngestedPacket {
     @Column(name = "packet_id", unique = true, nullable = false)
     private UUID packetId;
 
+    /** Canonical logical-packet fingerprint used by Redis and the database constraint. */
+    @Column(name = "packet_hash", length = 64, unique = true)
+    private String packetHash;
+
     @Column(name = "encrypted_payload", nullable = false, columnDefinition = "TEXT")
     private String encryptedPayload;
 
@@ -74,8 +78,10 @@ public class IngestedPacket {
 
     /**
      * Creates a new IngestedPacket from an incoming request.
-     * Assigns a new UUID for the packetId and sets initial status to RECEIVED.
+     * Assigns a new UUID for the packetId and sets initial status to PENDING while
+     * settlement is handled asynchronously.
      *
+     * @param packetHash canonical SHA-256 fingerprint independent of the submitting bridge
      * @param encryptedPayload the AES-GCM encrypted payload from the bridge
      * @param bridgeId authenticated bridge identity (must match JWT sub claim)
      * @param senderId optional sender user ID
@@ -83,18 +89,19 @@ public class IngestedPacket {
      * @param type packet type: PAYMENT, HEARTBEAT, or STATUS
      * @param timestamp bridge-reported submission time (ISO 8601)
      */
-    public static IngestedPacket create(String encryptedPayload, String bridgeId,
+    public static IngestedPacket create(String packetHash, String encryptedPayload, String bridgeId,
                                          String senderId, String recipientId, String type,
                                          String timestamp) {
         return new IngestedPacket(
                 null,
                 UUID.randomUUID(),
+                packetHash,
                 encryptedPayload,
                 bridgeId,
                 senderId,
                 recipientId,
                 type,
-                "RECEIVED",
+                "PENDING",
                 timestamp,
                 null,
                 null

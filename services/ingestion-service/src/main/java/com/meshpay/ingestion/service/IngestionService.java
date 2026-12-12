@@ -1,23 +1,31 @@
 package com.meshpay.ingestion.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.meshpay.crypto.model.PaymentInstruction;
 import com.meshpay.ingestion.decryption.PacketDecryptionService;
 import com.meshpay.ingestion.dto.IngestionRequest;
 import com.meshpay.ingestion.dto.IngestionResponse;
 import com.meshpay.ingestion.entity.IngestedPacket;
+import com.meshpay.ingestion.entity.OutboxEvent;
 import com.meshpay.ingestion.exception.DuplicatePacketException;
 import com.meshpay.ingestion.freshness.PacketFreshnessValidator;
 import com.meshpay.ingestion.idempotency.IdempotencyService;
 import com.meshpay.ingestion.idempotency.PacketFingerprintService;
 import com.meshpay.ingestion.repository.IngestedPacketRepository;
+import com.meshpay.ingestion.repository.OutboxEventRepository;
+import java.util.UUID;
+import java.time.Instant;
 import java.util.logging.Logger;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Core service that handles incoming encrypted mesh packets from bridges.
- * Creates a database record and returns an acknowledgment with a correlation ID.
+ * Creates packet metadata and a durable event record, then acknowledges acceptance.
  *
  * Security: validates the authenticated bridgeId (from JWT) against the
  * request body's bridgeId to prevent identity spoofing. A bridge authenticated
@@ -57,6 +65,8 @@ public class IngestionService {
     private final IdempotencyService idempotencyService;
     private final PacketFreshnessValidator freshnessValidator;
     private final PacketDecryptionService decryptionService;
+    private final OutboxEventRepository outboxRepository;
+    private final ObjectMapper objectMapper;
 
     /**
      * Accepts an encrypted packet from a bridge, validates identity, claims it in
@@ -74,6 +84,12 @@ public class IngestionService {
      */
     @Transactional
     public IngestionResponse ingest(IngestionRequest request, String authenticatedBridgeId) {
+        return ingest(request, authenticatedBridgeId, UUID.randomUUID().toString());
+    }
+
+    @Transactional
+    public IngestionResponse ingest(IngestionRequest request, String authenticatedBridgeId,
+                                    String correlationId) {
         // Bridge identity spoofing prevention:
         // The authenticated bridgeId comes from the verified JWT (set by JwtAuthenticationFilter).
         // The body bridgeId is what the bridge claims in its request payload.
@@ -106,25 +122,112 @@ public class IngestionService {
         // HybridCryptoService; failures surface as 400, never as leaked crypto detail.
         PaymentInstruction instruction = decryptionService.decrypt(request);
         // The recovered instruction is the real object produced by HybridCryptoService,
-        // not fabricated data. It is intentionally not persisted: settlement/ledger
-        // storage is out of scope for this phase (no plaintext column exists), and its
-        // contents (ids, amount, nonce) are deliberately kept out of the logs.
+        // not fabricated data. Its authoritative payment fields are persisted only in
+        // the outbox event so Settlement can process payment.created; they stay out of logs.
         log.fine("PaymentInstruction recovered for packet " + packetHash.substring(0, 12)
                 + " (signedAt=" + instruction.signedAt() + ")");
 
         // Persist the packet. bridgeId is now guaranteed to match the JWT identity.
         // timestamp is stored for downstream correlation with the freshness decision.
         IngestedPacket packet = IngestedPacket.create(
+                packetHash,
                 request.encryptedPayload(),
                 request.bridgeId(),
-                request.senderId(),
-                request.recipientId(),
+                instruction.senderId(),
+                instruction.receiverId(),
                 request.type(),
                 request.timestamp()
         );
 
-        repository.save(packet);
+        // Flush the packet insert now so a database-level fingerprint collision can
+        // be reported as the same 409 as Redis, even if that Redis claim expired.
+        try {
+            repository.saveAndFlush(packet);
+        } catch (DataIntegrityViolationException ex) {
+            if (isPacketHashConstraintViolation(ex)) {
+                throw new DuplicatePacketException(packetHash);
+            }
+            throw ex;
+        }
+
+        // The outbox row shares this transaction with the packet row. If either write
+        // fails, Spring rolls both back; Kafka publication is handled in a later phase.
+        outboxRepository.save(createPaymentCreatedEvent(packet, instruction, correlationId));
 
         return IngestionResponse.acknowledged(packet.getPacketId().toString());
     }
+
+    private OutboxEvent createPaymentCreatedEvent(IngestedPacket packet, PaymentInstruction instruction,
+                                                  String correlationId) {
+        UUID eventId = UUID.randomUUID();
+        PaymentCreatedEnvelope event = new PaymentCreatedEnvelope(
+                eventId,
+                "PaymentCreated",
+                1,
+                Instant.now().toString(),
+                correlationId == null || correlationId.isBlank()
+                        ? eventId.toString()
+                        : correlationId,
+                null,
+                "ingestion-service",
+                new PaymentCreatedPayload(
+                        packet.getPacketId(),
+                        packet.getPacketHash(),
+                        packet.getEncryptedPayload(),
+                        packet.getBridgeId(),
+                        packet.getType(),
+                        packet.getTimestamp(),
+                        instruction.senderId(),
+                        instruction.receiverId(),
+                        instruction.amountMinor(),
+                        instruction.nonce(),
+                        instruction.signedAt().toString()
+                )
+        );
+        try {
+            return OutboxEvent.paymentCreated(
+                    eventId,
+                    packet.getPacketId(),
+                    objectMapper.writeValueAsString(event)
+            );
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Could not serialize payment.created outbox payload", ex);
+        }
+    }
+
+    private boolean isPacketHashConstraintViolation(DataIntegrityViolationException exception) {
+        Throwable cause = exception;
+        while (cause != null) {
+            if (cause instanceof ConstraintViolationException constraintViolation) {
+                return "uq_packets_packet_hash".equals(constraintViolation.getConstraintName());
+            }
+            cause = cause.getCause();
+        }
+        return false;
+    }
+
+    private record PaymentCreatedPayload(
+            UUID packetId,
+            String packetHash,
+            String encryptedPayload,
+            String bridgeId,
+            String type,
+            String timestamp,
+            String senderId,
+            String recipientId,
+            long amountMinor,
+            String nonce,
+            String signedAt
+    ) {}
+
+    private record PaymentCreatedEnvelope(
+            UUID eventId,
+            String eventType,
+            int eventVersion,
+            String occurredAt,
+            String correlationId,
+            UUID causationId,
+            String source,
+            PaymentCreatedPayload payload
+    ) {}
 }

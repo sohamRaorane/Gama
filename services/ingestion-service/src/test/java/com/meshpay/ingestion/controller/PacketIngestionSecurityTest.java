@@ -22,6 +22,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -65,7 +66,7 @@ class PacketIngestionSecurityTest {
     void setUp() {
         key = Keys.hmacShaKeyFor(TEST_SECRET.getBytes(StandardCharsets.UTF_8));
         org.mockito.Mockito.lenient().when(rateLimiter.attemptConsume(any())).thenReturn(true);
-        org.mockito.Mockito.lenient().when(ingestionService.ingest(any(), any()))
+        org.mockito.Mockito.lenient().when(ingestionService.ingest(any(), any(), nullable(String.class)))
                 .thenReturn(IngestionResponse.acknowledged("test-packet-id"));
     }
 
@@ -111,9 +112,9 @@ class PacketIngestionSecurityTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(VALID_BODY))
                 .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.status").value("RECEIVED"));
+                .andExpect(jsonPath("$.status").value("PENDING"));
 
-        verify(ingestionService).ingest(any(), any());
+        verify(ingestionService).ingest(any(), any(), nullable(String.class));
     }
 
     @Test
@@ -163,7 +164,7 @@ class PacketIngestionSecurityTest {
     @Test
     void day12DuplicatePacket_returns409OnlyAfterAuthenticationAndRateLimiting() throws Exception {
         String token = generateToken("bridge-001");
-        when(ingestionService.ingest(any(), any()))
+        when(ingestionService.ingest(any(), any(), nullable(String.class)))
                 .thenThrow(new DuplicatePacketException("a4f5c8d9e0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7"));
 
         mockMvc.perform(post("/api/v1/packets")
@@ -178,7 +179,7 @@ class PacketIngestionSecurityTest {
     @Test
     void day13StalePacket_returns400OnlyAfterAuthenticationAndRateLimiting() throws Exception {
         String token = generateToken("bridge-001");
-        when(ingestionService.ingest(any(), any())).thenThrow(new StalePacketException());
+        when(ingestionService.ingest(any(), any(), nullable(String.class))).thenThrow(new StalePacketException());
 
         mockMvc.perform(post("/api/v1/packets")
                         .header("Authorization", "Bearer " + token)
@@ -191,7 +192,7 @@ class PacketIngestionSecurityTest {
 
         // Auth (401 gate) and rate limiting (429 gate) both ran before the freshness gate.
         verify(rateLimiter).attemptConsume("bridge-001");
-        verify(ingestionService).ingest(any(), any());
+        verify(ingestionService).ingest(any(), any(), nullable(String.class));
     }
 
     @Test

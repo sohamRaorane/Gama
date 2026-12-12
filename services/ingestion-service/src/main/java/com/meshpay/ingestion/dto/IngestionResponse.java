@@ -19,7 +19,7 @@ public record IngestionResponse(
     public static IngestionResponse acknowledged(String packetId) {
         return new IngestionResponse(
                 packetId,
-                "RECEIVED",
+                "PENDING",
                 Instant.now(),
                 "Packet accepted for processing"
         );

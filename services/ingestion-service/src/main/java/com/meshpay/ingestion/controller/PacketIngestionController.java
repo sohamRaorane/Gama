@@ -12,6 +12,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -38,7 +39,9 @@ public class PacketIngestionController {
      * @return 202 Accepted with packetId and status, or 400 on bridgeId mismatch
      */
     @PostMapping
-    public ResponseEntity<IngestionResponse> ingest(@Valid @RequestBody IngestionRequest request) {
+    public ResponseEntity<IngestionResponse> ingest(
+            @Valid @RequestBody IngestionRequest request,
+            @RequestHeader(value = "X-Correlation-ID", required = false) String correlationId) {
         // Extract the authenticated bridgeId from the JWT (set by JwtAuthenticationFilter).
         // This is the identity the bridge proved via its Bearer token.
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
@@ -47,6 +50,6 @@ public class PacketIngestionController {
         // Pass the authenticated identity to the service so it can validate
         // against the body's bridgeId and reject spoofed requests.
         return ResponseEntity.status(HttpStatus.ACCEPTED)
-                .body(ingestionService.ingest(request, authenticatedBridgeId));
+                .body(ingestionService.ingest(request, authenticatedBridgeId, correlationId));
     }
 }
