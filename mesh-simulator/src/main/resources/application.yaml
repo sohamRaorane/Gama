@@ -2,3 +2,6 @@ server:
   port: ${SERVER_PORT:8086}
 meshpay:
   gateway-uri: ${GATEWAY_URI:http://localhost:8080}
+  settlement-uri: ${SETTLEMENT_SERVICE_URI:http://localhost:8083}
+  simulation-control-enabled: ${MESHPAY_SIMULATION_CONTROL_ENABLED:false}
+  simulation-control-token: ${MESHPAY_SIMULATION_CONTROL_TOKEN:}

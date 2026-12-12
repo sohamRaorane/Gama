@@ -102,16 +102,22 @@ The simulator listens on port `8086` in Compose and is intended for the local de
 `POST /api/simulations`
 
 ```json
-{"senderId":"user-123","recipientId":"user-456","amountMinor":250}
+{"senderId":"user-123","recipientId":"user-456","amountMinor":250,"bridgeAvailable":true,"scenario":"NORMAL"}
 ```
 
-Returns `202 Accepted` with a simulation view and packet ID. The simulator registers a demo bridge, encrypts the instruction, relays through virtual devices, and submits through the gateway. It discards the generated bridge secret after registration/login.
+`bridgeAvailable` is optional and defaults to `true`. `scenario` is optional and defaults to `NORMAL`. Supported scenarios are `NORMAL`, `HIGH_AMOUNT_FRAUD`, and `SETTLEMENT_INTERRUPTION`. Returns `202 Accepted` with a simulation view and packet ID. With a bridge available, the simulator registers a demo bridge, encrypts the instruction, relays through virtual devices, and submits through the gateway. It discards the generated bridge secret after registration/login.
+
+Set `bridgeAvailable` to `false` to simulate the no-bridge case. The simulator encrypts the instruction with a local ephemeral key and relays it across offline devices until its TTL reaches zero. The response has status `NO_BRIDGE`, shows the last relay at TTL 0, and explains that no payment was submitted. This path does not contact the gateway or create a backend payment, fraud, settlement, or notification record.
+
+Choose `HIGH_AMOUNT_FRAUD` with an amount of at least 100,000 minor units ($1,000) to show asynchronous high-risk review. The payment can settle while its risk is shown as `HIGH`.
+
+Choose `SETTLEMENT_INTERRUPTION` to pause the settlement Kafka listener after packet ingestion. The status remains pending until `POST /api/simulations/{packetId}/resume` resumes the listener. Compose enables this local-demo control with a shared token between the simulator and settlement containers; the control endpoint is internal to the Compose network. Settlement owns the two-minute auto-resume lease, so the listener recovers even if the simulator exits. The simulator reads `GET /internal/simulation/settlement/status` with the same token to reflect an automatic resume in the dashboard.
 
 ### Poll a simulation
 
 `GET /api/simulations/{packetId}`
 
-Returns the bridge ID, status, lifecycle stages, relay hops, and ledger/status fields. The simulator's in-memory run and token state is removed after 15 minutes and is lost if the simulator process restarts. Auth retains the registered bridge row until its database is reset; run expiry does not delete that row.
+Returns the bridge ID (or `null` in no-bridge mode), status, lifecycle stages, relay hops, and ledger/status fields. The simulator's in-memory run and token state is removed after 15 minutes and is lost if the simulator process restarts. Auth retains a registered bridge row until its database is reset; run expiry does not delete that row.
 
 ## Internal service read routes
 

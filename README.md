@@ -76,11 +76,13 @@ mvn -Pintegration -pl integration-tests -am verify
 
 The harness starts disposable PostgreSQL, Redis, and Kafka Testcontainers, then launches the packaged backend jars as separate processes using random local ports. It verifies the gateway-to-notification flow, duplicate and invalid requests, outage recovery, Kafka retry/DLT replay, event correlation, ledger evidence, and Prometheus scrapes. Results and service logs are written under `integration-tests/target/`.
 
+The dashboard provides four demonstrations: normal settlement, no bridge in range (TTL expiry without backend submission), high-amount fraud review ($1,000, risk flagged while settlement continues), and a settlement interruption after ingestion. The interruption leaves the payment pending until you select **Resume settlement**; a two-minute safety lease owned by the settlement service also resumes it. See [failure-scenarios.md](docs/failure-scenarios.md) for the recovery checks.
+
 The script in `infrastructure/load/ingestion.js` was run on 2026-12-13 as a bounded local k6 1.3.0 smoke load against an isolated stack (`http://host.docker.internal:18080`): four virtual users, four iterations each (16 total); all 16 acceptance checks passed, there were zero failed HTTP requests, average ingestion latency was 66.79 ms, p95 was 117.58 ms, maximum was 118.05 ms, and throughput was 19.89 requests/s. These figures are a recorded local observation; raw k6 output was not checked into the repository. This short run is not a capacity or production benchmark. See [failure-scenarios.md](docs/failure-scenarios.md) for the exact scope and limitations.
 
 ## Dashboard demo
 
-The recorded local dashboard run completed all seven lifecycle stages for a $24.50 payment, showed three mesh hops, and displayed matching $24.50 debit and credit ledger entries. The [full-page screenshot](docs/demo/payment-lifecycle.png) and [browser recording](docs/demo/meshpay-demo.webm) are included as demo artifacts. This is a local simulation, not a real payment.
+The recorded local dashboard run completed all seven lifecycle stages for a $24.50 payment, showed three mesh hops, and displayed matching $24.50 debit and credit ledger entries. The [full-page screenshot](docs/demo/payment-lifecycle.png) and [browser recording](docs/demo/meshpay-demo.webm) are included as demo artifacts. Edge-case dashboard screenshots show [TTL expiry with no bridge](docs/demo/no-bridge.png), [high-risk fraud review](docs/demo/high-risk-fraud.png), [settlement paused with the payment pending](docs/demo/settlement-paused.png), and [settlement recovered after resume](docs/demo/settlement-recovered.png). This is a local simulation, not a real payment.
 
 ## API and event references
 

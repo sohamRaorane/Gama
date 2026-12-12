@@ -89,6 +89,7 @@ class MeshPayIT {
     private static int retryTopicsObserved;
     private static boolean redisOutageRejected;
     private static boolean correctedReplayRecovered;
+    private static boolean highAmountFraudFlagged;
     private static boolean reputationClampedRateLimit;
     private static int reputationInvalidAttempts;
     private static int reputationFlags;
@@ -161,6 +162,7 @@ class MeshPayIT {
 
     @Test
     void realGatewayToSettlementFraudAndNotificationFlowRecoversAndHandlesDuplicates() throws Exception {
+        verifyHighAmountFraud();
         for (int round = 1; round <= 3; round++) {
             long startedAt = System.nanoTime();
             PaymentSubmission payment = submitPayment(1_000L + round, "success-" + round);
@@ -322,6 +324,32 @@ class MeshPayIT {
     private static boolean fraudProcessed(String paymentId) {
         return getJson("http://127.0.0.1:" + PORTS.get("fraud") + "/internal/payments/" + paymentId)
                 .path("processed").asBoolean(false);
+    }
+
+    private static void verifyHighAmountFraud() throws Exception {
+        PaymentSubmission payment = submitPayment(100_000L, "high-amount-" + UUID.randomUUID());
+        await(() -> finalPaymentStatus(payment.paymentId).equals("SETTLED"),
+                "high-amount payment to settle");
+        await(() -> fraudProcessed(payment.paymentId), "high-amount payment to reach fraud service");
+        JsonNode fraudStatus = getJson("http://127.0.0.1:" + PORTS.get("fraud")
+                + "/internal/payments/" + payment.paymentId);
+        assertEquals("HIGH", fraudStatus.path("risk").asText(),
+                "amounts at or above the high-risk threshold must be flagged");
+        assertTrue(fraudFlagReasons(payment.paymentId).contains("HIGH_AMOUNT"),
+                "fraud flag should explain that the amount crossed the threshold");
+        highAmountFraudFlagged = true;
+    }
+
+    private static String fraudFlagReasons(String paymentId) throws Exception {
+        try (Connection connection = DriverManager.getConnection(databaseUrl("fraud_db"), DB_USER, DB_PASSWORD);
+             var statement = connection.prepareStatement(
+                     "SELECT reasons FROM fraud_flags WHERE payment_id = ?")) {
+            statement.setObject(1, UUID.fromString(paymentId));
+            try (var result = statement.executeQuery()) {
+                assertTrue(result.next(), "high-amount fraud flag should be persisted");
+                return result.getString("reasons");
+            }
+        }
     }
 
     private static boolean notificationProcessed(String paymentId) {
@@ -830,6 +858,7 @@ class MeshPayIT {
         results.put("settlementRetryTopicsObserved", retryTopicsObserved);
         results.put("redisOutageRejectedBeforePersistence", redisOutageRejected);
         results.put("correctedDeadLetterReplayRecovered", correctedReplayRecovered);
+        results.put("highAmountFraudFlagged", highAmountFraudFlagged);
         results.put("reputationClampedRateLimit", reputationClampedRateLimit);
         results.put("reputationInvalidAttempts", reputationInvalidAttempts);
         results.put("reputationFlags", reputationFlags);
